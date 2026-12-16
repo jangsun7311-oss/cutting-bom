@@ -6,9 +6,10 @@ const dialog = $("edit-dialog");
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
 const pageSize = 15;
 const previewKey = "cutting-preview-adjustments-v1";
+const accessStorageKey = "cutting-workspace-access";
 const statusLabel = { completed: "절단 완료", pending: "절단 대기" };
 const state = {
-  client: null, mode: "remote", user: null, role: null, view: "events",
+  client: null, mode: "remote", accessCode: readAccessCode(), view: "events",
   parts: [], events: [], partMap: new Map(), adjustments: new Map(), thumbnails: new Map(),
   partFilter: "", page: 0, rows: [], editing: null, loading: false, saving: false
 };
@@ -23,29 +24,41 @@ function loadScript(src) {
   });
 }
 
-function gate(title, note, { login = false, retry = false } = {}) {
+function readAccessCode() {
+  try { return sessionStorage.getItem(accessStorageKey) || ""; }
+  catch { return ""; }
+}
+
+function setAccessCode(code) {
+  state.accessCode = code;
+  try {
+    if (code) sessionStorage.setItem(accessStorageKey, code);
+    else sessionStorage.removeItem(accessStorageKey);
+  } catch { /* The code remains available in this page. */ }
+}
+
+function gate(title, note, { access = false, retry = false } = {}) {
   $("dashboard").hidden = true;
   $("gate").hidden = false;
   $("gate-title").textContent = title;
   $("gate-note").textContent = note;
-  $("login").hidden = !login;
+  $("access-form").hidden = !access;
   $("retry").hidden = !retry;
   $("reload").hidden = true;
-  $("sign-out").hidden = !state.user;
-  $("connection-label").textContent = state.user ? "Supabase 로그인됨" : "연결 대기";
+  $("lock-access").hidden = true;
+  $("connection-label").textContent = "연결 대기";
 }
 
-async function allRows(table, columns, orderBy) {
-  const rows = [];
-  const limit = 500;
-  let offset = 0;
-  for (;;) {
-    const { data, error } = await state.client.from(table).select(columns).order(orderBy).range(offset, offset + limit - 1);
-    if (error) throw error;
-    rows.push(...data);
-    if (data.length === 0) return rows;
-    offset += data.length;
-  }
+function clearData() {
+  state.parts = [];
+  state.events = [];
+  state.rows = [];
+  state.partMap.clear();
+  state.adjustments.clear();
+  state.thumbnails.clear();
+  state.editing = null;
+  $("table-rows").replaceChildren();
+  clearFilters();
 }
 
 function display(parts, events, adjustments) {
@@ -60,7 +73,7 @@ function display(parts, events, adjustments) {
   $("gate").hidden = true;
   $("dashboard").hidden = false;
   $("reload").hidden = false;
-  $("sign-out").hidden = !state.user;
+  $("lock-access").hidden = state.mode !== "remote";
   $("connection-label").textContent = state.mode === "preview" ? "로컬 미리보기" : "Supabase 연결됨";
   render();
 }
@@ -78,83 +91,68 @@ async function connect() {
     const { supabaseUrl, publishableKey } = window.CUTTING_CONFIG;
     if (!supabaseUrl || !publishableKey) {
       if (location.protocol !== "file:") {
-        gate("Supabase 연결 설정 필요", "프로젝트 URL과 공개 키를 설정하면 로그인할 수 있습니다.");
+        gate("Supabase 연결 설정 필요", "프로젝트 URL과 공개 키를 확인하세요.");
         return;
       }
       state.mode = "preview";
-      state.role = "editor";
       if (!window.CUTTING_PREVIEW) await loadScript("local-data/preview-data.js");
       const { parts, events } = window.CUTTING_PREVIEW;
       state.thumbnails = new Map(parts.map((part) => [part.id, part.thumbnail]));
       display(parts, events, previewAdjustments());
       return;
     }
+    if (!state.accessCode) {
+      gate("절단 네스팅", "공용 접속 코드를 입력해 BOM을 열어주세요.", { access: true });
+      return;
+    }
     if (!state.client) {
       if (!window.supabase) await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js");
-      state.client = window.supabase.createClient(supabaseUrl, publishableKey);
+      state.client = window.supabase.createClient(supabaseUrl, publishableKey, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+      });
     }
-    const session = await state.client.auth.getSession();
-    if (session.error) throw session.error;
-    state.user = session.data.session?.user ?? null;
-    if (!state.user) {
-      gate("절단 네스팅 로그인", "관리자가 등록한 계정으로 로그인하세요.", { login: true });
-      return;
-    }
-    const membership = await state.client.from("cutting_members").select("role").eq("user_id", state.user.id).maybeSingle();
-    if (membership.error) throw membership.error;
-    if (!membership.data) {
-      gate("품목 조회 권한이 필요합니다", "관리자가 이 계정에 조회 또는 편집 권한을 부여하면 사용할 수 있습니다.", { retry: true });
-      return;
-    }
-    state.role = membership.data.role;
-    const [parts, events, adjustments] = await Promise.all([
-      allRows("cutting_parts", "id,source_row,model,assembly,part_no,name,category,material,thickness", "id"),
-      allRows("cutting_events", "*", "id"),
-      allRows("cutting_adjustments", "*", "event_id")
-    ]);
-    parts.sort((a,b) => a.source_row - b.source_row);
-    display(parts, events, adjustments);
+    const { data, error } = await state.client.rpc("cutting_read_shared", { access_code: state.accessCode });
+    if (error) throw error;
+    display(data.parts, data.events, data.adjustments);
   } catch (error) {
-    console.error(error);
-    gate("데이터를 불러오지 못했습니다", "프로젝트 설정과 인터넷 연결을 확인한 뒤 다시 연결하세요.", { retry: true });
+    if (error.code === "42501") {
+      rejectAccessCode();
+    } else {
+      gate("데이터를 불러오지 못했습니다", "인터넷 연결을 확인한 뒤 다시 시도해 주세요.", { access: true, retry: true });
+    }
   } finally {
     state.loading = false;
     $("reload").disabled = false;
   }
 }
 
-$("login").addEventListener("submit", async (event) => {
+function rejectAccessCode() {
+  setAccessCode("");
+  clearData();
+  gate("절단 네스팅", "접속 코드가 올바르지 않거나 변경되었습니다. 최신 코드를 입력해 주세요.", { access: true });
+}
+
+$("access-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (state.loading) return;
   const form = event.currentTarget;
   const button = form.querySelector("button");
+  const code = form.elements.accessCode.value.trim();
+  if (!code) return;
   button.disabled = true;
   try {
-    const result = await state.client.auth.signInWithPassword({
-      email: form.elements.email.value.trim(), password: form.elements.password.value
-    });
-    if (result.error) throw result.error;
     form.reset();
+    setAccessCode(code);
     await connect();
-  } catch {
-    $("gate-note").textContent = "로그인에 실패했습니다. 이메일과 비밀번호를 확인하세요.";
   } finally {
     button.disabled = false;
   }
 });
 
-$("sign-out").addEventListener("click", async () => {
+$("lock-access").addEventListener("click", async () => {
   if (state.loading || state.saving) return;
-  const { error } = await state.client.auth.signOut();
-  if (error) { toast("로그아웃에 실패했습니다. 다시 시도하세요."); return; }
-  state.user = null;
-  state.parts = [];
-  state.events = [];
-  state.rows = [];
-  state.partMap.clear();
-  state.adjustments.clear();
-  state.thumbnails.clear();
-  $("table-rows").replaceChildren();
-  state.role = null;
+  setAccessCode("");
+  clearData();
   await connect();
 });
 
@@ -251,7 +249,7 @@ function render() {
 
 function eventRow(event, index) {
   const part = state.partMap.get(event.part_id);
-  const change = state.role === "editor" && !event.needs_review
+  const change = !event.needs_review
     ? '<button class="button secondary" type="button" data-edit="' + index + '" aria-label="' +
       escapeHtml(part.part_no + " 철판 매수 조정") + '">조정</button>' : "—";
   return "<tr><td>" + text(event.work_date || (event.needs_review ? "확인 필요" : "미기재")) +
@@ -277,9 +275,9 @@ function partRow(part, index) {
 async function loadThumbnails(ids) {
   const missing = [...new Set(ids)].filter((id) => !state.thumbnails.has(id));
   if (state.mode === "remote" && missing.length) {
-    const user = state.user;
-    const response = await state.client.from("cutting_parts").select("id,thumbnail").in("id", missing);
-    if (response.error || state.user !== user) return;
+    const accessCode = state.accessCode;
+    const response = await state.client.rpc("cutting_read_shared_thumbnails", { access_code: accessCode, part_ids: missing });
+    if (response.error || state.accessCode !== accessCode) return;
     for (const row of response.data) state.thumbnails.set(row.id, row.thumbnail);
   }
   $("table-rows").querySelectorAll("[data-thumb]").forEach((element) => {
@@ -350,8 +348,8 @@ async function savePlates(plates) {
       changes.set(event.id, saved);
       localStorage.setItem(previewKey, JSON.stringify([...changes.values()]));
     } else {
-      const result = await state.client.rpc("cutting_save_plates", {
-        target_event: event.id, new_plates: plates, expected_revision: revision
+      const result = await state.client.rpc("cutting_save_shared_plates", {
+        access_code: state.accessCode, target_event: event.id, new_plates: plates, expected_revision: revision
       });
       if (result.error) throw result.error;
       saved = Array.isArray(result.data) ? result.data[0] : result.data;
@@ -365,8 +363,11 @@ async function savePlates(plates) {
       dialog.close();
       await connect();
       toast("다른 화면에서 매수가 변경되었습니다. 최신 매수를 확인하세요.");
+    } else if (error.code === "42501") {
+      dialog.close();
+      rejectAccessCode();
     } else {
-      $("edit-error").textContent = "저장하지 못했습니다. 연결과 편집 권한을 확인하세요.";
+      $("edit-error").textContent = "저장하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.";
       $("edit-error").hidden = false;
     }
   } finally {

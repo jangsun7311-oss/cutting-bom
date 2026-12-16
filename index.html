@@ -26,16 +26,15 @@
       <span>생산 관리 <span class="divider">/</span> <strong id="breadcrumb">절단 현황</strong></span>
       <div class="top-actions">
         <button id="reload" class="button secondary" type="button" hidden>새로 고침</button>
-        <button id="sign-out" class="button secondary" type="button" hidden>로그아웃</button>
+        <button id="lock-access" class="button secondary" type="button" hidden>화면 잠그기</button>
       </div>
     </header>
     <section id="gate" class="gate panel" aria-live="polite">
       <h1 id="gate-title">절단 네스팅 관리</h1>
       <p id="gate-note">연결 상태를 확인하고 있습니다.</p>
-      <form id="login" hidden>
-        <label>이메일<input type="email" name="email" autocomplete="username" required></label>
-        <label>비밀번호<input type="password" name="password" autocomplete="current-password" required></label>
-        <button class="button primary" type="submit">로그인</button>
+      <form id="access-form" hidden>
+        <label>접속 코드<input type="password" name="accessCode" autocomplete="off" spellcheck="false" maxlength="120" required></label>
+        <button class="button primary" type="submit">열기</button>
       </form>
       <button id="retry" class="button secondary" type="button" hidden>다시 연결</button>
     </section>
