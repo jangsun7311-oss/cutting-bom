@@ -7,7 +7,7 @@
   <title>절단 네스팅 관리</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="config.js?v=20261216-shared"></script>
-  <script defer src="app.js?v=20261216-shared"></script>
+  <script defer src="app.js?v=20261216-staff-link"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -32,10 +32,6 @@
     <section id="gate" class="gate panel" aria-live="polite">
       <h1 id="gate-title">절단 네스팅 관리</h1>
       <p id="gate-note">연결 상태를 확인하고 있습니다.</p>
-      <form id="access-form" hidden>
-        <label>직원 공용 코드<input type="password" name="accessCode" autocomplete="off" spellcheck="false" maxlength="120" required></label>
-        <button class="button primary" type="submit">BOM 열기</button>
-      </form>
       <button id="retry" class="button secondary" type="button" hidden>다시 연결</button>
     </section>
     <div id="dashboard" class="dashboard" hidden>

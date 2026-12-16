@@ -37,12 +37,20 @@ function setAccessCode(code) {
   } catch { /* The code remains available in this page. */ }
 }
 
-function gate(title, note, { access = false, retry = false } = {}) {
+function consumeStaffLink() {
+  const prefix = "#staff=";
+  if (!location.hash.startsWith(prefix)) return false;
+  const code = location.hash.slice(prefix.length);
+  history.replaceState(history.state, "", location.pathname + location.search);
+  setAccessCode(/^[0-9a-f]{32}$/.test(code) ? code : "");
+  return true;
+}
+
+function gate(title, note, { retry = false } = {}) {
   $("dashboard").hidden = true;
   $("gate").hidden = false;
   $("gate-title").textContent = title;
   $("gate-note").textContent = note;
-  $("access-form").hidden = !access;
   $("retry").hidden = !retry;
   $("reload").hidden = true;
   $("lock-access").hidden = true;
@@ -102,7 +110,7 @@ async function connect() {
       return;
     }
     if (!state.accessCode) {
-      gate("절단 네스팅", "공용 접속 코드를 입력해 BOM을 열어주세요.", { access: true });
+      gate("절단 네스팅", "직원용 링크를 열면 절단 현황으로 바로 들어갑니다.");
       return;
     }
     if (!state.client) {
@@ -118,7 +126,7 @@ async function connect() {
     if (error.code === "42501") {
       rejectAccessCode();
     } else {
-      gate("데이터를 불러오지 못했습니다", "인터넷 연결을 확인한 뒤 다시 시도해 주세요.", { access: true, retry: true });
+      gate("데이터를 불러오지 못했습니다", "인터넷 연결을 확인한 뒤 다시 시도해 주세요.", { retry: true });
     }
   } finally {
     state.loading = false;
@@ -129,24 +137,13 @@ async function connect() {
 function rejectAccessCode() {
   setAccessCode("");
   clearData();
-  gate("절단 네스팅", "접속 코드가 올바르지 않거나 변경되었습니다. 최신 코드를 입력해 주세요.", { access: true });
+  gate("절단 네스팅", "이 직원용 링크는 사용할 수 없습니다. 최신 직원용 링크로 다시 열어 주세요.");
 }
 
-$("access-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (state.loading) return;
-  const form = event.currentTarget;
-  const button = form.querySelector("button");
-  const code = form.elements.accessCode.value.trim();
-  if (!code) return;
-  button.disabled = true;
-  try {
-    form.reset();
-    setAccessCode(code);
-    await connect();
-  } finally {
-    button.disabled = false;
-  }
+window.addEventListener("hashchange", () => {
+  if (state.loading || state.saving || !consumeStaffLink()) return;
+  clearData();
+  connect();
 });
 
 $("lock-access").addEventListener("click", async () => {
@@ -420,5 +417,6 @@ $("export").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
+consumeStaffLink();
 connect();
 
