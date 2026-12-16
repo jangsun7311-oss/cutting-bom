@@ -6,10 +6,9 @@ const dialog = $("edit-dialog");
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
 const pageSize = 15;
 const previewKey = "cutting-preview-adjustments-v1";
-const accessStorageKey = "cutting-workspace-access";
 const statusLabel = { completed: "절단 완료", pending: "절단 대기" };
 const state = {
-  client: null, mode: "remote", accessCode: readAccessCode(), view: "events",
+  client: null, mode: "remote", view: "events",
   parts: [], events: [], partMap: new Map(), adjustments: new Map(), thumbnails: new Map(),
   partFilter: "", page: 0, rows: [], editing: null, loading: false, saving: false
 };
@@ -24,28 +23,6 @@ function loadScript(src) {
   });
 }
 
-function readAccessCode() {
-  try { return sessionStorage.getItem(accessStorageKey) || ""; }
-  catch { return ""; }
-}
-
-function setAccessCode(code) {
-  state.accessCode = code;
-  try {
-    if (code) sessionStorage.setItem(accessStorageKey, code);
-    else sessionStorage.removeItem(accessStorageKey);
-  } catch { /* The code remains available in this page. */ }
-}
-
-function consumeStaffLink() {
-  const prefix = "#staff=";
-  if (!location.hash.startsWith(prefix)) return false;
-  const code = location.hash.slice(prefix.length);
-  history.replaceState(history.state, "", location.pathname + location.search);
-  setAccessCode(/^[0-9a-f]{32}$/.test(code) ? code : "");
-  return true;
-}
-
 function gate(title, note, { retry = false } = {}) {
   $("dashboard").hidden = true;
   $("gate").hidden = false;
@@ -53,20 +30,7 @@ function gate(title, note, { retry = false } = {}) {
   $("gate-note").textContent = note;
   $("retry").hidden = !retry;
   $("reload").hidden = true;
-  $("lock-access").hidden = true;
   $("connection-label").textContent = "연결 대기";
-}
-
-function clearData() {
-  state.parts = [];
-  state.events = [];
-  state.rows = [];
-  state.partMap.clear();
-  state.adjustments.clear();
-  state.thumbnails.clear();
-  state.editing = null;
-  $("table-rows").replaceChildren();
-  clearFilters();
 }
 
 function display(parts, events, adjustments) {
@@ -81,7 +45,6 @@ function display(parts, events, adjustments) {
   $("gate").hidden = true;
   $("dashboard").hidden = false;
   $("reload").hidden = false;
-  $("lock-access").hidden = state.mode !== "remote";
   $("connection-label").textContent = state.mode === "preview" ? "로컬 미리보기" : "Supabase 연결됨";
   render();
 }
@@ -109,49 +72,22 @@ async function connect() {
       display(parts, events, previewAdjustments());
       return;
     }
-    if (!state.accessCode) {
-      gate("절단 네스팅", "직원용 링크를 열면 절단 현황으로 바로 들어갑니다.");
-      return;
-    }
     if (!state.client) {
       if (!window.supabase) await loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js");
       state.client = window.supabase.createClient(supabaseUrl, publishableKey, {
         auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
       });
     }
-    const { data, error } = await state.client.rpc("cutting_read_shared", { access_code: state.accessCode });
+    const { data, error } = await state.client.rpc("cutting_read_public");
     if (error) throw error;
     display(data.parts, data.events, data.adjustments);
-  } catch (error) {
-    if (error.code === "42501") {
-      rejectAccessCode();
-    } else {
-      gate("데이터를 불러오지 못했습니다", "인터넷 연결을 확인한 뒤 다시 시도해 주세요.", { retry: true });
-    }
+  } catch {
+    gate("데이터를 불러오지 못했습니다", "인터넷 연결을 확인한 뒤 다시 시도해 주세요.", { retry: true });
   } finally {
     state.loading = false;
     $("reload").disabled = false;
   }
 }
-
-function rejectAccessCode() {
-  setAccessCode("");
-  clearData();
-  gate("절단 네스팅", "이 직원용 링크는 사용할 수 없습니다. 최신 직원용 링크로 다시 열어 주세요.");
-}
-
-window.addEventListener("hashchange", () => {
-  if (state.loading || state.saving || !consumeStaffLink()) return;
-  clearData();
-  connect();
-});
-
-$("lock-access").addEventListener("click", async () => {
-  if (state.loading || state.saving) return;
-  setAccessCode("");
-  clearData();
-  await connect();
-});
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -272,9 +208,8 @@ function partRow(part, index) {
 async function loadThumbnails(ids) {
   const missing = [...new Set(ids)].filter((id) => !state.thumbnails.has(id));
   if (state.mode === "remote" && missing.length) {
-    const accessCode = state.accessCode;
-    const response = await state.client.rpc("cutting_read_shared_thumbnails", { access_code: accessCode, part_ids: missing });
-    if (response.error || state.accessCode !== accessCode) return;
+    const response = await state.client.rpc("cutting_read_public_thumbnails", { part_ids: missing });
+    if (response.error) return;
     for (const row of response.data) state.thumbnails.set(row.id, row.thumbnail);
   }
   $("table-rows").querySelectorAll("[data-thumb]").forEach((element) => {
@@ -313,7 +248,7 @@ $("table-rows").addEventListener("click", (click) => {
     state.partFilter = part.id;
     state.view = "events";
     resetPage();
-  } else if (button.dataset.edit != null) {
+  } else if (button.dataset.edit != null && !state.loading) {
     openEditor(state.rows[state.page * pageSize + Number(button.dataset.edit)]);
   }
 });
@@ -331,7 +266,7 @@ function openEditor(event) {
 }
 
 async function savePlates(plates) {
-  if (!state.editing || state.saving) return;
+  if (!state.editing || state.saving || state.loading) return;
   const { event, revision } = state.editing;
   state.saving = true;
   $("save-plates").disabled = $("restore").disabled = $("close-edit").disabled = true;
@@ -345,8 +280,8 @@ async function savePlates(plates) {
       changes.set(event.id, saved);
       localStorage.setItem(previewKey, JSON.stringify([...changes.values()]));
     } else {
-      const result = await state.client.rpc("cutting_save_shared_plates", {
-        access_code: state.accessCode, target_event: event.id, new_plates: plates, expected_revision: revision
+      const result = await state.client.rpc("cutting_save_public_plates", {
+        target_event: event.id, new_plates: plates, expected_revision: revision
       });
       if (result.error) throw result.error;
       saved = Array.isArray(result.data) ? result.data[0] : result.data;
@@ -360,9 +295,6 @@ async function savePlates(plates) {
       dialog.close();
       await connect();
       toast("다른 화면에서 매수가 변경되었습니다. 최신 매수를 확인하세요.");
-    } else if (error.code === "42501") {
-      dialog.close();
-      rejectAccessCode();
     } else {
       $("edit-error").textContent = "저장하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.";
       $("edit-error").hidden = false;
@@ -417,6 +349,9 @@ $("export").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
-consumeStaffLink();
+if (location.hash.startsWith("#staff=")) {
+  history.replaceState(history.state, "", location.pathname + location.search);
+}
+try { sessionStorage.removeItem("cutting-workspace-access"); } catch { /* No session state to clear. */ }
 connect();
 
